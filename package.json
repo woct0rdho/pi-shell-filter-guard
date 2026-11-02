@@ -1,0 +1,33 @@
+{
+  "name": "pi-shell-filter-guard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pi extension that rejects bash and pwsh commands that would hide a long-running command's output.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsc --noEmit && node --experimental-strip-types --test tests/*.test.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.5.0",
+    "@types/node": "^24.10.0",
+    "typescript": "^5.9.3"
+  }
+}

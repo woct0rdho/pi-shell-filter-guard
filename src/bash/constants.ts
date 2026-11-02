@@ -1,0 +1,30 @@
+export const SHELL_KEYWORDS = new Set([
+    "case",
+    "coproc",
+    "do",
+    "done",
+    "elif",
+    "else",
+    "esac",
+    "fi",
+    "for",
+    "function",
+    "if",
+    "in",
+    "select",
+    "then",
+    "until",
+    "while",
+]);
+
+export const COMMAND_QUERY_TOOLS = new Set([
+    "apropos",
+    "compgen",
+    "hash",
+    "info",
+    "man",
+    "type",
+    "whatis",
+    "whereis",
+    "which",
+]);

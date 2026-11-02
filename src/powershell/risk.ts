@@ -1,0 +1,145 @@
+import { hereStringBody } from "./lex.ts";
+import {
+    canonicalCmdlet,
+    commandArgument,
+    extractCommandRef,
+    parameterName,
+    switchArgument,
+} from "./policy.ts";
+import { isShapingStage, producerInfo } from "./producers.ts";
+import {
+    SCRIPT_BLOCK_HOSTS,
+    scriptBlockBodies,
+    statementKeyword,
+} from "./statements.ts";
+import { splitStages, tokenizePowerShell } from "./tokenizer.ts";
+import { collectVariableSources, resolveVariableValue } from "./variables.ts";
+import type { AnalyzeContext, CommandRef } from "./types.ts";
+import type { Stage, Subcommand } from "./token-types.ts";
+
+export type { PipelineRisk } from "../common/pipeline.ts";
+
+export function stageWrapperScript(ref: CommandRef, canonical: string, context: AnalyzeContext): string | undefined {
+    let script: string | undefined;
+    if (canonical === "invoke-expression") {
+        script =
+            commandArgument(ref.args, ["command"]) ??
+            ref.args.filter((arg) => parameterName(arg.value) === undefined).map((arg) => arg.value).join(" ");
+    } else if (canonical === "pwsh" || canonical === "powershell") {
+        script = commandArgument(ref.args, ["command", "c"]);
+    } else if (canonical === "cmd") {
+        script = switchArgument(ref.args, ["/c", "/k"]);
+    }
+    if (!script) return undefined;
+    const resolved = resolveVariableValue(script, context.variables) ?? script;
+    return hereStringBody(resolved) ?? resolved;
+}
+
+export function stageInfo(stage: Stage, context: AnalyzeContext) {
+    const statement = statementKeyword(stage);
+    if (statement) {
+        const bodies = scriptBlockBodies(stage);
+        if (bodies.length === 0) return { quick: true, quiet: true, name: statement };
+        const risky = bodies.some((body) => scriptHasRiskyProducer(body, context, 0));
+        return { quick: !risky, quiet: !risky, name: statement };
+    }
+
+    const ref = extractCommandRef(stage);
+    if (!ref) return producerInfo(stage, context);
+    const functionRisk = context.functions.get(ref.name.toLowerCase());
+    if (functionRisk !== undefined) {
+        return { quick: !functionRisk, quiet: true, name: ref.name };
+    }
+
+    const canonical = canonicalCmdlet(ref.name);
+    const wrapperScript = stageWrapperScript(ref, canonical, context);
+    if (wrapperScript !== undefined) {
+        return {
+            quick: !scriptHasRiskyProducer(wrapperScript, context, 0),
+            quiet: true,
+            name: ref.name,
+        };
+    }
+    if (canonical === "start-job" || canonical === "start-threadjob") {
+        return { quick: true, quiet: true, name: ref.name };
+    }
+    if (SCRIPT_BLOCK_HOSTS.has(canonical)) {
+        const bodies = scriptBlockBodies(stage);
+        if (bodies.length > 0) {
+            const risky = bodies.some((body) => scriptHasRiskyProducer(body, context, 0));
+            return { quick: !risky, quiet: !risky, name: ref.name };
+        }
+    }
+    if (canonical === "invoke-command") {
+        const bodies = scriptBlockBodies(stage);
+        if (bodies.length > 0) {
+            return {
+                quick: !bodies.some((body) => scriptHasRiskyProducer(body, context, 0)),
+                quiet: true,
+                name: ref.name,
+            };
+        }
+    }
+    if (ref.name.startsWith("$")) {
+        const source = resolveVariableValue(ref.name, context.variables)?.trim();
+        if (source?.startsWith("{") && source.endsWith("}")) {
+            return {
+                quick: !scriptHasRiskyProducer(source.slice(1, -1), context, 0),
+                quiet: true,
+                name: ref.name,
+            };
+        }
+    }
+    return producerInfo(stage, context);
+}
+
+export function stageIsShaping(stage: Stage, context: AnalyzeContext): boolean {
+    if (statementKeyword(stage)) return false;
+    const ref = extractCommandRef(stage);
+    if (!ref) return false;
+    if (context.functions.has(ref.name.toLowerCase())) return false;
+    const canonical = canonicalCmdlet(ref.name);
+    if (SCRIPT_BLOCK_HOSTS.has(canonical) && scriptBlockBodies(stage).length > 0) return false;
+    return isShapingStage(ref, canonical);
+}
+
+export function scriptHasRiskyProducer(script: string, context: AnalyzeContext, depth: number): boolean {
+    if (depth > 3 || !script.trim()) return false;
+    const { tokens, subcommands } = tokenizePowerShell(script);
+    const stages = splitStages(script, tokens);
+    const variables = new Map(context.variables);
+    for (const [key, value] of collectVariableSources(stages)) variables.set(key, value);
+    const localContext: AnalyzeContext = {
+        ...context,
+        variables,
+        functions: new Map(context.functions),
+        depth: context.depth + 1,
+    };
+
+    for (const stage of stages) {
+        const info = stageInfo(stage, localContext);
+        const shaping = stageIsShaping(stage, localContext);
+        if (!info.quick && !info.quiet && (!shaping || !context.config.allowReadOnlyProducers)) return true;
+    }
+    for (const subcommand of subcommands) {
+        if (scriptHasRiskyProducer(subcommand.content, localContext, depth + 1)) return true;
+    }
+    return false;
+}
+
+function stageContainsOffset(stage: Stage, offset: number): boolean {
+    const first = stage.tokens[0]?.start;
+    const last = stage.tokens[stage.tokens.length - 1]?.end;
+    return first !== undefined && last !== undefined && offset >= first && offset < last;
+}
+
+export function subcommandInheritsRisk(stages: Stage[], subcommand: Subcommand): boolean {
+    if (subcommand.source !== "script block") return false;
+    const owner = stages.find((stage) => stageContainsOffset(stage, subcommand.start));
+    if (!owner) return false;
+    if (statementKeyword(owner)) return false;
+    const ref = extractCommandRef(owner);
+    if (!ref) return false;
+    const canonical = canonicalCmdlet(ref.name);
+    return SCRIPT_BLOCK_HOSTS.has(canonical);
+}
