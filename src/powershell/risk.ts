@@ -1,38 +1,108 @@
+import { commandRisk } from "../bash/risk.ts";
+import type { BashWrapperHooks } from "../bash/wrappers.ts";
+import type { AnalyzeContext as BashAnalyzeContext } from "../bash/types.ts";
+import { bashWrapperInvocation } from "../common/bash-wrappers.ts";
+import { isCommonQuickCommand } from "../common/commands.ts";
 import { hereStringBody } from "./lex.ts";
-import {
-    canonicalCmdlet,
-    commandArgument,
-    extractCommandRef,
-    parameterName,
-    switchArgument,
-} from "./policy.ts";
+import { canonicalCmdlet, extractCommandRef } from "./policy.ts";
 import { isShapingStage, producerInfo } from "./producers.ts";
 import {
+    functionDefinition,
     SCRIPT_BLOCK_HOSTS,
     scriptBlockBodies,
     statementKeyword,
 } from "./statements.ts";
+import { readLocalScript } from "../common/script-file.ts";
 import { splitStages, tokenizePowerShell } from "./tokenizer.ts";
 import { collectVariableSources, resolveVariableValue } from "./variables.ts";
+import { powershellWrapperScript } from "./wrapper-scripts.ts";
 import type { AnalyzeContext, CommandRef } from "./types.ts";
 import type { Stage, Subcommand } from "./token-types.ts";
+import { isRiskyProducer, type ProducerInfo } from "../common/pipeline.ts";
 
 export type { PipelineRisk } from "../common/pipeline.ts";
 
-export function stageWrapperScript(ref: CommandRef, canonical: string, context: AnalyzeContext): string | undefined {
-    let script: string | undefined;
-    if (canonical === "invoke-expression") {
-        script =
-            commandArgument(ref.args, ["command"]) ??
-            ref.args.filter((arg) => parameterName(arg.value) === undefined).map((arg) => arg.value).join(" ");
-    } else if (canonical === "pwsh" || canonical === "powershell") {
-        script = commandArgument(ref.args, ["command", "c"]);
-    } else if (canonical === "cmd") {
-        script = switchArgument(ref.args, ["/c", "/k"]);
+function scriptFileContent(file: string | undefined, context: AnalyzeContext): string | undefined {
+    if (!isPowerShellFile(file)) return undefined;
+    return readLocalScript(resolveVariableValue(file, context.variables) ?? file, context.cwd);
+}
+
+function isPowerShellFile(value: string | undefined): value is string {
+    return value !== undefined && /\.ps1$/i.test(value);
+}
+
+function refScriptContent(ref: CommandRef, context: AnalyzeContext): string | undefined {
+    if (ref.name.startsWith("$")) {
+        const source = resolveVariableValue(ref.name, context.variables);
+        if (source && /\.ps1$/i.test(source)) return readLocalScript(source, context.cwd);
     }
-    if (!script) return undefined;
-    const resolved = resolveVariableValue(script, context.variables) ?? script;
-    return hereStringBody(resolved) ?? resolved;
+    return scriptFileContent(ref.name, context);
+}
+
+export function powershellRiskContext(context: BashAnalyzeContext): AnalyzeContext {
+    return {
+        config: context.config,
+        findings: [],
+        depth: context.depth,
+        source: context.source,
+        cwd: context.cwd,
+        variables: new Map(),
+        functions: new Map(context.functions),
+        benchmarking: false,
+    };
+}
+
+export function powershellFileRisk(file: string, context: BashAnalyzeContext): boolean {
+    const content = readLocalScript(file, context.cwd);
+    return content === undefined
+        ? true
+        : scriptHasRiskyProducer(content, powershellRiskContext(context), 0);
+}
+
+const bashRiskHooks: BashWrapperHooks = {
+    analyzeBash: () => {},
+    analyzePowerShell: () => {},
+    analyzePowerShellFile: () => {},
+    analyzeBashFile: () => {},
+    riskBash: (script, context) => commandRisk(script, context, bashRiskHooks),
+    riskPowerShell: (script, context) =>
+        scriptHasRiskyProducer(script, powershellRiskContext(context), 0),
+    riskPowerShellFile: powershellFileRisk,
+};
+
+function bashRiskContext(context: AnalyzeContext, remote = false): BashAnalyzeContext {
+    return {
+        config: context.config,
+        findings: [],
+        depth: context.depth,
+        stdinPiped: false,
+        source: context.source,
+        cwd: context.cwd,
+        variables: new Map(),
+        functions: new Map(context.functions),
+        remote,
+    };
+}
+
+type BashWrapperAssessment = { script: string; remote: boolean };
+
+function bashScriptRisk(script: string, context: AnalyzeContext, remote = false): boolean {
+    return commandRisk(script, bashRiskContext(context, remote), bashRiskHooks, 0);
+}
+
+function stageBashWrapperScript(
+    ref: CommandRef,
+    canonical: string,
+): BashWrapperAssessment | undefined {
+    const invocation = bashWrapperInvocation(canonical, ref.args);
+    return invocation?.script
+        ? { script: invocation.script, remote: invocation.remote }
+        : undefined;
+}
+
+function scriptProducerInfo(name: string, script: string, context: AnalyzeContext): ProducerInfo {
+    const risky = scriptHasRiskyProducer(script, context, 0);
+    return { quick: !risky, quiet: !risky, name };
 }
 
 export function stageInfo(stage: Stage, context: AnalyzeContext) {
@@ -48,46 +118,42 @@ export function stageInfo(stage: Stage, context: AnalyzeContext) {
     if (!ref) return producerInfo(stage, context);
     const functionRisk = context.functions.get(ref.name.toLowerCase());
     if (functionRisk !== undefined) {
-        return { quick: !functionRisk, quiet: true, name: ref.name };
+        return { quick: !functionRisk, quiet: !functionRisk, name: ref.name };
     }
 
     const canonical = canonicalCmdlet(ref.name);
-    const wrapperScript = stageWrapperScript(ref, canonical, context);
-    if (wrapperScript !== undefined) {
-        return {
-            quick: !scriptHasRiskyProducer(wrapperScript, context, 0),
-            quiet: true,
-            name: ref.name,
-        };
+    const bashWrapper = stageBashWrapperScript(ref, canonical);
+    if (bashWrapper !== undefined) {
+        const quick = isCommonQuickCommand(canonical, ref.args) ||
+            !bashScriptRisk(bashWrapper.script, context, bashWrapper.remote);
+        return { quick, quiet: quick, name: ref.name };
     }
-    if (canonical === "start-job" || canonical === "start-threadjob") {
+    const fileScript = refScriptContent(ref, context);
+    if (fileScript !== undefined) return scriptProducerInfo(ref.name, fileScript, context);
+    const wrapper = powershellWrapperScript(ref, canonical);
+    if (wrapper?.script) {
+        const resolved = resolveVariableValue(wrapper.script, context.variables) ?? wrapper.script;
+        const script = hereStringBody(resolved) ?? resolved;
+        return scriptProducerInfo(ref.name, script, context);
+    }
+    if (wrapper?.file) {
+        const wrapperFile = scriptFileContent(wrapper.file, context);
+        if (wrapperFile !== undefined) return scriptProducerInfo(ref.name, wrapperFile, context);
+    }
+    if (canonical === "start-job" || canonical === "start-threadjob" || canonical === "measure-command") {
         return { quick: true, quiet: true, name: ref.name };
     }
-    if (SCRIPT_BLOCK_HOSTS.has(canonical)) {
+    if (SCRIPT_BLOCK_HOSTS.has(canonical) || canonical === "invoke-command") {
         const bodies = scriptBlockBodies(stage);
         if (bodies.length > 0) {
             const risky = bodies.some((body) => scriptHasRiskyProducer(body, context, 0));
             return { quick: !risky, quiet: !risky, name: ref.name };
         }
     }
-    if (canonical === "invoke-command") {
-        const bodies = scriptBlockBodies(stage);
-        if (bodies.length > 0) {
-            return {
-                quick: !bodies.some((body) => scriptHasRiskyProducer(body, context, 0)),
-                quiet: true,
-                name: ref.name,
-            };
-        }
-    }
     if (ref.name.startsWith("$")) {
         const source = resolveVariableValue(ref.name, context.variables)?.trim();
         if (source?.startsWith("{") && source.endsWith("}")) {
-            return {
-                quick: !scriptHasRiskyProducer(source.slice(1, -1), context, 0),
-                quiet: true,
-                name: ref.name,
-            };
+            return scriptProducerInfo(ref.name, source.slice(1, -1), context);
         }
     }
     return producerInfo(stage, context);
@@ -117,9 +183,17 @@ export function scriptHasRiskyProducer(script: string, context: AnalyzeContext, 
     };
 
     for (const stage of stages) {
+        const definition = functionDefinition(stage);
+        if (definition) {
+            localContext.functions.set(
+                definition.name.toLowerCase(),
+                scriptHasRiskyProducer(definition.body, localContext, depth + 1),
+            );
+            continue;
+        }
         const info = stageInfo(stage, localContext);
         const shaping = stageIsShaping(stage, localContext);
-        if (!info.quick && !info.quiet && (!shaping || !context.config.allowReadOnlyProducers)) return true;
+        if (isRiskyProducer(info, shaping, context.config.allowReadOnlyProducers)) return true;
     }
     for (const subcommand of subcommands) {
         if (scriptHasRiskyProducer(subcommand.content, localContext, depth + 1)) return true;
@@ -137,9 +211,22 @@ export function subcommandInheritsRisk(stages: Stage[], subcommand: Subcommand):
     if (subcommand.source !== "script block") return false;
     const owner = stages.find((stage) => stageContainsOffset(stage, subcommand.start));
     if (!owner) return false;
-    if (statementKeyword(owner)) return false;
+    if (statementKeyword(owner) || functionDefinition(owner)) return false;
     const ref = extractCommandRef(owner);
     if (!ref) return false;
     const canonical = canonicalCmdlet(ref.name);
     return SCRIPT_BLOCK_HOSTS.has(canonical);
+}
+
+export function subcommandFunctionDefinition(
+    stages: Stage[],
+    subcommand: Subcommand,
+): { name: string; body: string } | undefined {
+    if (subcommand.source !== "script block") return undefined;
+    const owner = stages.find((stage) => stageContainsOffset(stage, subcommand.start));
+    return owner ? functionDefinition(owner) : undefined;
+}
+
+export function subcommandIsFunctionBody(stages: Stage[], subcommand: Subcommand): boolean {
+    return subcommandFunctionDefinition(stages, subcommand) !== undefined;
 }

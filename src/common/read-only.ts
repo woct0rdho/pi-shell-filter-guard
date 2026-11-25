@@ -1,49 +1,19 @@
 import { isHelpOrVersionRequest, type WordLike } from "./help.ts";
 
+import {
+    ADB_QUICK_SHELL_COMMANDS,
+    ADB_READ_ONLY_SUBCOMMANDS,
+    ADB_VALUE_OPTIONS,
+    GH_READ_ONLY_SUBCOMMANDS,
+    MUTATING_GH_API_METHODS,
+    MUTATING_GH_API_OPTIONS,
+    NPM_READ_ONLY_SUBCOMMANDS,
+    SHARED_QUICK_COMMANDS,
+} from "./read-only-data.ts";
+
 // Read-only commands that are safe to filter in either shell. The entries are
 // intentionally conservative: commands that can mutate state or that commonly
 // run for a long time stay out, or are restricted to a read-only subcommand.
-const SHARED_QUICK_COMMANDS = new Set([
-    "c++filt",
-    "cmp",
-    "csvcut",
-    "csvgrep",
-    "cut",
-    "dpkg",
-    "dpkg-query",
-    "file",
-    "format-hex",
-    "get-startapps",
-    "grep",
-    "head",
-    "ldd",
-    "nvidia-smi",
-    "readlink",
-    "rocminfo",
-    "rocprofv3-avail",
-    "wc",
-    "xxd",
-]);
-
-const GH_READ_ONLY_SUBCOMMANDS = new Map<string, Set<string>>([
-    ["issue", new Set(["list", "view"])],
-    ["pr", new Set(["checks", "diff", "list", "status", "view"])],
-    ["release", new Set(["list", "view"])],
-    ["repo", new Set(["list", "view"])],
-]);
-
-const MUTATING_GH_API_OPTIONS = new Set([
-    "--field",
-    "--input",
-    "--method",
-    "--raw-field",
-    "-F",
-    "-X",
-    "-f",
-]);
-
-const MUTATING_GH_API_METHODS = new Set(["DELETE", "PATCH", "POST", "PUT"]);
-
 function normalizedName(value: string): string {
     const trimmed = value.trim().replace(/^["']+|["']+$/g, "");
     const slash = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
@@ -100,59 +70,6 @@ function pipIsReadOnly(args: readonly WordLike[]): boolean {
     const first = positional(args)[0]?.toLowerCase();
     return first !== undefined && new Set(["check", "freeze", "list", "show"]).has(first);
 }
-
-const NPM_READ_ONLY_SUBCOMMANDS = new Set([
-    "config",
-    "help",
-    "info",
-    "init",
-    "list",
-    "ls",
-    "outdated",
-    "prefix",
-    "root",
-    "search",
-    "view",
-]);
-
-const ADB_VALUE_OPTIONS = new Set(["-H", "-L", "-P", "-s"]);
-
-const ADB_READ_ONLY_SUBCOMMANDS = new Set([
-    "connect",
-    "devices",
-    "disconnect",
-    "forward",
-    "get-serialno",
-    "get-state",
-    "install",
-    "install-multiple",
-    "kill-server",
-    "pull",
-    "push",
-    "reboot",
-    "remount",
-    "reverse",
-    "root",
-    "start-server",
-    "uninstall",
-    "version",
-    "wait-for-device",
-]);
-
-const ADB_QUICK_SHELL_COMMANDS = new Set([
-    "am",
-    "cmd",
-    "force-stop",
-    "getprop",
-    "input",
-    "keyevent",
-    "monkey",
-    "pm",
-    "screencap",
-    "settings",
-    "svc",
-    "wm",
-]);
 
 function npmIsReadOnly(args: readonly WordLike[]): boolean {
     const first = positional(args)[0]?.toLowerCase();

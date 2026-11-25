@@ -16,6 +16,10 @@ const shellScript = join(tempDir, "filter.sh");
 writeFileSync(shellScript, "python train.py | tail -5\n");
 const quickPowerShellScript = join(tempDir, "quick.ps1");
 writeFileSync(quickPowerShellScript, "Get-ChildItem | Select-Object -First 5\n");
+const setupPowerShellScript = join(tempDir, "setup.ps1");
+writeFileSync(setupPowerShellScript, "Set-StrictMode -Version Latest\n");
+const longPowerShellScript = join(tempDir, "long.ps1");
+writeFileSync(longPowerShellScript, "python train.py\n");
 
 function blocked(command: string, timeout: unknown = 60, config?: Record<string, unknown>): boolean {
     return evaluatePowerShellCommand(command, timeout, config as never, cwd).blocked;
@@ -59,6 +63,7 @@ test("quick read-only producers can be filtered", () => {
         "yapf --diff file.py | Select-Object -First 5",
         "clang-format --dry-run --Werror file.cc | Select-Object -First 5",
         "nvidia-smi | Select-Object -First 5",
+        "hostname | Select-Object -First 1",
         "readlink -f ./link | Select-Object -First 1",
     ]) {
         assert.equal(blocked(command), false, command);
@@ -331,6 +336,19 @@ test("variable values are resolved at their use site", () => {
     assert.equal(blocked("iex $cmd; $cmd='python train.py | Select-Object -First 5'"), false);
 });
 
+test("function definitions do not make a PowerShell source risky", () => {
+    assert.equal(
+        blocked(
+            "function f { python train.py | Select-Object -First 5 }; Get-ChildItem | Select-Object -First 5",
+        ),
+        false,
+    );
+    assert.equal(
+        blocked("function f { python train.py | Select-Object -First 5 }; f | Select-Object -First 5"),
+        true,
+    );
+});
+
 test("direct, dot-sourced, and piped script files are inspected", () => {
     assert.equal(blocked(`pwsh -NoProfile -File ${filterScript}`), true);
     assert.equal(blocked(`pwsh ${filterScript}`), true);
@@ -388,6 +406,7 @@ test("PowerShell script-block hosts and stdin commands share risk", () => {
     assert.equal(blocked("Get-ChildItem | Group-Object -Property { python train.py } | Select-Object -First 5"), true);
     assert.equal(blocked("Get-ChildItem | Group-Object -Property { Get-ChildItem } | Select-Object -First 5"), false);
     assert.equal(blocked("Invoke-Command -ScriptBlock { Get-ChildItem } | Select-Object -First 5"), false);
+    assert.equal(blocked("Invoke-Command -ScriptBlock { hostname } -ErrorAction SilentlyContinue"), false);
     assert.equal(blocked("Invoke-Command -ScriptBlock { python train.py } | Select-Object -First 5"), true);
     assert.equal(blocked("Start-Job -ScriptBlock { python train.py } | Select-Object -First 5"), false);
 });
@@ -399,6 +418,29 @@ test("find, fd, and xargs execute nested commands", () => {
     assert.equal(blocked("xargs -n 1 sh -c 'ls | head -5'"), false);
     assert.equal(blocked("fd . -x sh -c 'python train.py | tail -5'"), true);
     assert.equal(blocked("fd . -x sh -c 'ls | head -5'"), false);
+});
+
+test("general PowerShell shapes and expression access", () => {
+    assert.equal(blocked("python -m pip list 2>$null | Select-String torch"), false);
+    assert.equal(blocked("python -m pip install foo | Select-Object -First 5"), true);
+    assert.equal(blocked("python -m pytest --collect-only | Select-Object -First 5"), false);
+    assert.equal(blocked("python -m pytest | Select-Object -First 5"), true);
+    assert.equal(blocked("Start-Process -FilePath python -ArgumentList x.py -PassThru | Select-Object Id"), false);
+    assert.equal(
+        blocked("$c = (Invoke-WebRequest -Uri https://example.com).Content; $c | Select-String foo"),
+        false,
+    );
+    assert.equal(blocked("$c = (python train.py).output; $c | Select-Object -First 5"), true);
+});
+
+test("PowerShell script files keep their quickness under an outer filter", () => {
+    assert.equal(blocked(`pwsh -File ${quickPowerShellScript} | Select-Object -First 5`), false);
+    assert.equal(blocked(`pwsh -File ${filterScript} | Select-Object -First 5`), true);
+    assert.equal(blocked(`& ${quickPowerShellScript} | Select-Object -First 5`), false);
+    assert.equal(blocked(`& ${filterScript} | Select-Object -First 5`), true);
+    assert.equal(blocked(`${setupPowerShellScript} | Select-Object -First 5`), false);
+    assert.equal(blocked(`& ${longPowerShellScript} | Select-Object -First 5`), true);
+    assert.equal(blocked(`pwsh -File ${longPowerShellScript} | Select-Object -First 5`), true);
 });
 
 test("timeout and config behavior", () => {
@@ -482,6 +524,7 @@ test("shell files, container commands, and combined Start-Process arguments", ()
         assert.equal(blocked(command), true, command);
     }
     assert.equal(blocked("docker exec c sh -c 'ls | head -5'"), false);
+    assert.equal(blocked("wsl -d Ubuntu bash -lc 'ls | head -5'"), false);
 });
 
 test("env, command, and find execute their nested command", () => {

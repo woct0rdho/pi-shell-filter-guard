@@ -88,6 +88,33 @@ test("wrapper-like externals agree", () => {
     }
 });
 
+test("wrapper and general command shapes agree", () => {
+    const cases: Array<[string, string, boolean]> = [
+        ["bash -c 'ls' | Select-Object -First 5", "bash -c 'ls' | head -5", false],
+        ["bash -c 'python train.py' | Select-Object -First 5", "bash -c 'python train.py' | head -5", true],
+        ["pwsh -Command 'Get-ChildItem' | Select-Object -First 5", "pwsh -Command 'Get-ChildItem' | head -5", false],
+        ["pwsh -Command 'python train.py' | Select-Object -First 5", "pwsh -Command 'python train.py' | head -5", true],
+        ["python -m pip list | Select-Object -First 5", "python -m pip list | head -5", false],
+        ["python -m pip install foo | Select-Object -First 5", "python -m pip install foo | head -5", true],
+        ["python -m pytest --collect-only | Select-Object -First 5", "python -m pytest --collect-only | head -5", false],
+        ["python -m pytest | Select-Object -First 5", "python -m pytest | head -5", true],
+    ];
+    for (const [ps, bash, expected] of cases) {
+        const d = decisions(ps, bash);
+        assert.equal(d.ps, expected, `PS: ${ps}`);
+        assert.equal(d.bash, expected, `bash: ${bash}`);
+    }
+});
+
+test("file redirects remain allowed in both shells", () => {
+    const d = decisions(
+        "python train.py > run.log; Select-String -Path run.log -Pattern error",
+        "python train.py > run.log; grep error run.log",
+    );
+    assert.equal(d.ps, false);
+    assert.equal(d.bash, false);
+});
+
 test("quick null redirects agree", () => {
     const stdoutBlock = decisions("Get-ChildItem > $null", "ls > /dev/null");
     assert.equal(stdoutBlock.ps, true);
@@ -142,10 +169,17 @@ test("nested shell payloads and random selectors agree", () => {
     const cases: Array<[string, string, boolean]> = [
         ['adb shell "logcat -d | grep x | tail -5"', 'adb shell "logcat -d | grep x | tail -5"', true],
         ['adb shell "lsmod | grep x | head -5"', 'adb shell "lsmod | grep x | head -5"', false],
+        ['adb shell "ls" | Select-Object -First 5', 'adb shell "ls" | head -5', false],
+        ['adb shell "dumpsys window" | Select-Object -First 5', 'adb shell "dumpsys window" | head -5', true],
         ["python train.py | Sort-Object -Top 5", "python train.py | shuf -n 5", true],
         ["python train.py | Get-Random -Count 5", "python train.py | shuf -n 5", true],
         ["Get-ChildItem | Sort-Object -Top 5", "ls | shuf -n 5", false],
         ["function f { python train.py | Select-Object -First 5 }; f", "f() { python train.py | tail -5; }; f", true],
+        [
+            "function f { python train.py | Select-Object -First 5 }; Get-ChildItem | Select-Object -First 5",
+            "f() { python train.py | tail -5; }; ls | head -5",
+            false,
+        ],
     ];
     for (const [ps, bash, expected] of cases) {
         const d = decisions(ps, bash);

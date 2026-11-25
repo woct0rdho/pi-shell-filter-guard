@@ -22,4 +22,5 @@ export type AnalyzeContext = {
     cwd: string;
     variables: Map<string, BashVariable>;
     functions: Map<string, boolean>;
+    remote?: boolean;
 };

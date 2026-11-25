@@ -6,6 +6,7 @@ import {
     isQuickCommandName,
     isVariableName,
 } from "./policy.ts";
+import { findBracketEnd } from "./lex.ts";
 import { splitStages, stageWords, tokenizePowerShell, type Stage, type Word } from "./tokenizer.ts";
 import type { AnalyzeContext, CommandRef } from "./types.ts";
 
@@ -63,13 +64,18 @@ export function isLiteralValueSource(source: string): boolean {
     return /^[\['"0-9]/.test(value);
 }
 
+const MEMBER_ACCESS = /^(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]]+\])*$/;
+
 export function expressionInner(value: string): string | undefined {
     const trimmed = value.trim();
-    if ((trimmed.startsWith("@(") || trimmed.startsWith("$(")) && trimmed.endsWith(")")) {
-        return trimmed.slice(2, -1);
-    }
-    if (trimmed.startsWith("(") && trimmed.endsWith(")")) return trimmed.slice(1, -1);
-    return undefined;
+    const openIndex = trimmed.startsWith("@(") || trimmed.startsWith("$(") ? 1 : trimmed.startsWith("(") ? 0 : -1;
+    if (openIndex < 0) return undefined;
+    const end = findBracketEnd(trimmed, openIndex);
+    if (end <= openIndex + 1 || end > trimmed.length) return undefined;
+    // Keep member/index access outside the expression quickness decision:
+    // `(Invoke-WebRequest ...).Content` is still an Invoke-WebRequest result.
+    if (!MEMBER_ACCESS.test(trimmed.slice(end).trim())) return undefined;
+    return trimmed.slice(openIndex + 1, end - 1);
 }
 
 export function expressionQuickness(
@@ -119,6 +125,11 @@ export function sourceCommandInfo(
 
     const getCommand = /Get-Command\s+([A-Za-z][\w.-]*)/i.exec(value);
     if (getCommand) return { name: getCommand[1], args: [] };
+
+    const expression = expressionInner(value);
+    if (expression !== undefined && expression !== value) {
+        return sourceCommandInfo(expression, context, seen, depth + 1);
+    }
 
     const literal = literalCommandName(value);
     if (literal) {

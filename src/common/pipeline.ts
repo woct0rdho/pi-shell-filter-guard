@@ -11,3 +11,11 @@ export type ProducerInfo = {
     quiet?: boolean;
     name?: string;
 };
+
+export function isRiskyProducer(
+    info: ProducerInfo,
+    shaping: boolean,
+    allowReadOnlyProducers: boolean,
+): boolean {
+    return !info.quick && !info.quiet && (!shaping || !allowReadOnlyProducers);
+}

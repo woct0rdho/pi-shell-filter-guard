@@ -14,6 +14,18 @@ const filterScript = join(tempDir, "filter.sh");
 writeFileSync(filterScript, "python train.py | tail -5\n");
 const quickScript = join(tempDir, "quick.sh");
 writeFileSync(quickScript, "ls | head -5\n");
+const setupScript = join(tempDir, "setup.sh");
+writeFileSync(
+    setupScript,
+    "unset -f pydoc >/dev/null 2>&1\n" +
+        "alias pydoc 2>/dev/null >/dev/null\n" +
+        "pydoc() { python -m pydoc \"$@\"; }\n" +
+        "if $(command -v cygpath &> /dev/null); then :; fi\n",
+);
+const functionCallScript = join(tempDir, "function-call.sh");
+writeFileSync(functionCallScript, "f() { python train.py | tail -5; }; f\n");
+const longScript = join(tempDir, "long.sh");
+writeFileSync(longScript, "python train.py\n");
 const directScript = join(tempDir, "direct.sh");
 writeFileSync(directScript, "python train.py | tail -5\n");
 
@@ -62,6 +74,9 @@ test("quick read-only producers can be filtered", () => {
         "clang-format --dry-run --Werror file.cc | head -10",
         "nvidia-smi | head -5",
         "readlink -f ./link | head -1",
+        "basename /tmp/example.txt | head -1",
+        "hostname | head -1",
+        "cygpath -u C:\\tmp | head -1",
         "heavy-run status 2>/dev/null",
     ]) {
         assert.equal(blocked(command), false, command);
@@ -178,6 +193,22 @@ test("ssh and cross-shell wrappers are inspected", () => {
     assert.equal(blocked("cmd /c \"ls | head -5\""), false);
     assert.equal(blocked("pwsh -NoProfile -Command \"python train.py | head -5\""), true);
     assert.equal(blocked("pwsh -NoProfile -Command \"ls | head -5\""), false);
+});
+
+test("general Python module and setup commands", () => {
+    assert.equal(blocked("python -m pip list | head -5"), false);
+    assert.equal(blocked("python -m pip install foo | tail -5"), true);
+    assert.equal(blocked("python -m ruff check | head -5"), false);
+    assert.equal(blocked("python -m pytest --collect-only | head -5"), false);
+    assert.equal(blocked("python -m pytest | tail -5"), true);
+    assert.equal(blocked(`source ${setupScript} | head -5`), false);
+});
+
+test("script files keep their quickness under an outer filter", () => {
+    assert.equal(blocked(`bash ${quickScript} | head -5`), false);
+    assert.equal(blocked(`bash ${filterScript} | head -5`), true);
+    assert.equal(blocked(`bash ${longScript} | head -5`), true);
+    assert.equal(blocked(`python train.py > ${join(tempDir, "out.log")}; grep torch ${join(tempDir, "out.log")}`), false);
 });
 
 test("timeout and config behavior", () => {
@@ -316,6 +347,16 @@ test("scripts read from redirected stdin", () => {
     assert.equal(blocked(`ssh host 'bash -s' < ${quickScript}`), false);
 });
 
+test("function definitions do not make a sourced setup script risky", () => {
+    assert.equal(blocked("f() { python train.py | tail -5; }; ls | head -5"), false);
+    assert.equal(blocked(`source ${setupScript} | head -5`), false);
+    assert.equal(blocked(`source ${functionCallScript} | head -5`), true);
+    assert.equal(blocked("bash -c 'f() { ls | head -5; }; f' | head -5"), false);
+    assert.equal(blocked("bash -c 'f() { python train.py | tail -5; }; f' | head -5"), true);
+    assert.equal(blocked("bash -c 'echo $(ls)' | head -5"), false);
+    assert.equal(blocked("bash -c 'echo $(python train.py | tail -5)' | head -5"), true);
+});
+
 test("wrapper producers inherit nested quickness", () => {
     assert.equal(blocked("bash -c 'ls' | head -5"), false);
     assert.equal(blocked("bash -c 'python train.py' | head -5"), true);
@@ -361,6 +402,11 @@ test("container, launcher, and clustered wrapper options", () => {
         "numactl --interleave=all ls | head -5",
         "setpriv --reuid=1000 --regid=1000 --clear-groups ls | head -5",
         "perf stat ls | head -5",
+        "time -p ls | head -5",
+        "timeout 5 ls | head -5",
+        "strace -f ls | head -5",
+        "flock /tmp/guard-test.lock ls | head -5",
+        "wsl -d Ubuntu bash -lc 'ls | head -5'",
     ]) {
         assert.equal(blocked(command), false, command);
     }

@@ -25,17 +25,25 @@ import {
 import { applyStageVariableSources, collectVariableSources } from "./variables.ts";
 import { getContentFileOperand } from "./files.ts";
 import { classifyCommand, classifyRedirect } from "./classify.ts";
-import { stageInfo, stageIsShaping, scriptHasRiskyProducer, subcommandInheritsRisk, type PipelineRisk } from "./risk.ts";
+import {
+    stageInfo,
+    stageIsShaping,
+    scriptHasRiskyProducer,
+    subcommandFunctionDefinition,
+    subcommandInheritsRisk,
+    subcommandIsFunctionBody,
+    type PipelineRisk,
+} from "./risk.ts";
 import {
     analyzeBashPayload,
     analyzePowerShellFile,
     analyzeScriptArgument,
     analyzeScriptWrapper,
-    literalStringValue,
     resolveScriptValue,
     scriptBlockCreateArgument,
-    startProcessScriptArgument,
 } from "./script.ts";
+import { literalStringValue } from "./script-values.ts";
+import { startProcessScriptArgument } from "./start-process.ts";
 import {
     errorActionPreferenceDiscard,
     nullAssignmentIsValue,
@@ -51,7 +59,7 @@ import {
     tokenizePowerShell,
     type Stage,
 } from "./tokenizer.ts";
-import type { ProducerInfo } from "../common/pipeline.ts";
+import { isRiskyProducer, type ProducerInfo } from "../common/pipeline.ts";
 import type {
     AnalyzeContext,
     CommandRef,
@@ -281,6 +289,7 @@ export function analyzeCommand(command: string, context: AnalyzeContext): void {
         }
     }
     const localContext: AnalyzeContext = { ...context, variables, functions };
+    const calledFunctions = new Set<string>();
 
     const inheritedRisk = context.inheritedRisk;
     let risk: PipelineRisk = inheritedRisk ? { ...inheritedRisk } : { risky: false };
@@ -314,6 +323,14 @@ export function analyzeCommand(command: string, context: AnalyzeContext): void {
                 }
             }
         }
+        const definition = functionDefinition(stage);
+        if (definition) {
+            functions.set(definition.name.toLowerCase(), scriptHasRiskyProducer(definition.body, stageContext, 0));
+            previousInfo = stageInfo(stage, stageContext);
+            previousStage = stage;
+            continue;
+        }
+
         const info = context.config.allowReadOnlyProducers
             ? stageInfo(stage, stageContext)
             : { quick: false, quiet: false, name: undefined };
@@ -321,23 +338,24 @@ export function analyzeCommand(command: string, context: AnalyzeContext): void {
 
         const ref = extractCommandRef(stage);
         const canonical = ref ? canonicalCmdlet(ref.name) : undefined;
+        if (ref && functions.has(ref.name.toLowerCase())) calledFunctions.add(ref.name.toLowerCase());
         if (ref && canonical && stagePreservesOutput(ref, canonical, stageContext) && !risk.risky) {
             risk.preserved = true;
         }
 
         const shaping = stageIsShaping(stage, stageContext);
-        if (!info.quick && (!shaping || !context.config.allowReadOnlyProducers)) {
+        if (isRiskyProducer(info, shaping, context.config.allowReadOnlyProducers)) {
             risk = { ...risk, risky: true, preserved: false, name: info.name ?? risk.name };
-        }
-        const definition = functionDefinition(stage);
-        if (definition) {
-            functions.set(definition.name.toLowerCase(), scriptHasRiskyProducer(definition.body, stageContext, 0));
         }
         previousInfo = info;
         previousStage = stage;
     }
 
     for (const subcommand of subcommands) {
+        if (subcommandIsFunctionBody(stages, subcommand)) {
+            const definition = subcommandFunctionDefinition(stages, subcommand);
+            if (!definition || !calledFunctions.has(definition.name.toLowerCase())) continue;
+        }
         analyzeCommand(subcommand.content, {
             ...localContext,
             depth: context.depth + 1,

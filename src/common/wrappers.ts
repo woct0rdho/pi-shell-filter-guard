@@ -172,6 +172,10 @@ export function trapPayload(args: readonly WordLike[]): ShellPayload | undefined
 
 const CONTAINER_COMMANDS = new Set(["docker", "kubectl", "nerdctl", "podman"]);
 
+export function isContainerCommand(name: string): boolean {
+    return CONTAINER_COMMANDS.has(baseName(name).toLowerCase().replace(/\.(?:exe|com|bat|cmd)$/, ""));
+}
+
 const CONTAINER_GLOBAL_VALUE_OPTIONS = new Set([
     "--config",
     "--context",
@@ -224,7 +228,7 @@ function skipContainerOptions(
 // the target-language guard can inspect its shell/cmd/pwsh wrapper.
 export function containerExecPayload(name: string, args: readonly WordLike[]): ShellPayload | undefined {
     const command = baseName(name).toLowerCase().replace(/\.(?:exe|com|bat|cmd)$/, "");
-    if (!CONTAINER_COMMANDS.has(command)) return undefined;
+    if (!isContainerCommand(command)) return undefined;
 
     let index = skipContainerOptions(args, 0, CONTAINER_GLOBAL_VALUE_OPTIONS);
     if (args[index]?.value.toLowerCase() !== "exec") return undefined;
