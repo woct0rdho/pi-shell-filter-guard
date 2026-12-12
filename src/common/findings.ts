@@ -99,7 +99,7 @@ export function formatGuardReason(
                 ? `Redirecting to a regular file is allowed. ${options.redirectAdvice ?? ""} `
                 : "") +
             (options.extraAdvice ?? "") +
-            `If this command is genuinely short, set timeout to <= ${options.threshold} seconds to bypass this guard, or put the filter in a separate ${options.toolName} tool call.`,
+            `If this command is genuinely quick, set timeout to <= ${options.threshold} seconds to bypass this guard, or put the filter in a separate ${options.toolName} tool call.`,
     );
     return lines.join("\n");
 }
